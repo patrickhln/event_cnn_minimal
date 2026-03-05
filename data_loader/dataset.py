@@ -222,7 +222,6 @@ class BaseVoxelDataset(Dataset):
                     'data_source_idx': self.data_source_idx,
                     'dt': torch.tensor(dt, dtype=torch.float64)}
         else:
-            print("Not between")
             item = {'events': voxel,
                     'timestamp': torch.tensor(ts_k, dtype=torch.float64),
                     'data_source_idx': self.data_source_idx,
@@ -614,4 +613,3 @@ class SequenceDataset(Dataset):
         if self.normalize_image:
             normalize_image_sequence_(sequence, key='frame')
         return sequence
-

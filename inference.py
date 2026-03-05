@@ -12,13 +12,20 @@ from data_loader.data_loaders import InferenceDataLoader
 from model.model import ColorNet
 from utils.util import CropParameters, get_height_width, torch2cv2, \
                        append_timestamp, setup_output_folder
-from utils.timers import CudaTimer
+from utils.timers import CudaTimer, Timer
 from utils.henri_compatible import make_henri_compatible
 
 from parse_config import ConfigParser
 
 model_info = {}
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+def _xpu_available():
+    try:
+        return torch.xpu.is_available()
+    except ImportError:
+        return False
+
+# Device will be globally configured in __main__; default to cpu initially to avoid early CUDA initialization
+device = torch.device('cpu')
 
 
 def legacy_compatibility(args, checkpoint):
@@ -96,11 +103,12 @@ def main(args, model):
     ts_fname = setup_output_folder(args.output_folder)
     
     model.reset_states()
+    DeviceTimer = CudaTimer if device.type == 'cuda' else Timer
     for i, item in enumerate(tqdm(data_loader)):
         voxel = item['events'].to(device)
         if not args.color:
             voxel = crop.pad(voxel)
-        with CudaTimer('Inference'):
+        with DeviceTimer('Inference'):
             output = model(voxel)
         # save sample images, or do something with output here
         if args.is_flow:
@@ -139,7 +147,7 @@ if __name__ == '__main__':
                         help='path to events (HDF5)')
     parser.add_argument('--output_folder', default="/tmp/output", type=str,
                         help='where to save outputs to')
-    parser.add_argument('--device', default='0', type=str,
+    parser.add_argument('--device', default='auto', type=str,
                         help='indices of GPUs to enable')
     parser.add_argument('--is_flow', action='store_true',
                         help='If true, save output to flow npy file')
@@ -172,10 +180,26 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
     
-    if args.device is not None:
-        os.environ['CUDA_VISIBLE_DEVICES'] = args.device
+    if args.device is not None and args.device != "auto":
+        if args.device.startswith("cuda") or args.device.startswith("xpu") or args.device == "cpu":
+            device = torch.device(args.device)
+        else:
+            os.environ['CUDA_VISIBLE_DEVICES'] = args.device
+            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    else:
+        if torch.cuda.is_available():
+            device = torch.device('cuda:0')
+        elif _xpu_available():
+            device = torch.device('xpu:0')
+        else:
+            device = torch.device('cpu')
+            
+    print(f'Using device: {device}')
     print('Loading checkpoint: {} ...'.format(args.checkpoint_path))
-    checkpoint = torch.load(args.checkpoint_path)
+    try:
+        checkpoint = torch.load(args.checkpoint_path, map_location=device, weights_only=False)
+    except TypeError:
+        checkpoint = torch.load(args.checkpoint_path, map_location=device)
     args, checkpoint = legacy_compatibility(args, checkpoint)
     model = load_model(checkpoint)
     main(args, model)
